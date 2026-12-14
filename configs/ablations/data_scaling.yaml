@@ -1,0 +1,64 @@
+# Figure 1a: Compute-matched data-scaling study (DINOv2 vs random ViT-L initialization).
+# Vary dataset size via --set dataset.max_train_samples={500,1500,4700,15000,null}
+# and initialization via --set model.pretrained={true,false}.
+# Every arm runs the same 1,840 optimizer steps x 256 samples/step (GradCache 4x64).
+
+dataset:
+  name: mlarray_ct_rate_report
+  root_dir: data/ct_rate_mlarray
+  num_slices: 96
+  img_size: 224
+  hu_preset: multi
+  num_workers: 8
+  prefetch_factor: 3
+  max_train_samples: 500
+  nested_train_subset: true
+  max_val_samples: 4000
+  text_field: findings_impression
+  img_augment: false
+  text_augment: true
+  file_list_cache_dir: data/filelist_cache
+
+model:
+  backbone_name: dinov2_vit_l
+  text_model_name: cxr_bert
+  proj_dim: 512
+  objective: siglip
+  lora_rank: 8
+  lora_alpha: 16.0
+  text_lora_rank: 8
+  text_lora_alpha: 16.0
+  num_views: 1
+  pretrained: true
+  text_pretrained: true
+  text_max_length: 256
+  text_pool: cls
+  grad_checkpointing: true
+
+training:
+  epochs: 0
+  batch_size: 4
+  grad_accumulation: 64
+  grad_cache: true
+  optimizer: adamw
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  scheduler: cosine
+  mixed_precision: true
+  total_steps: 1840
+  warmup_steps: 184
+  early_stop_patience: 6
+  augment:
+    p_flip_h: 0.0
+    p_flip_v: 0.0
+    max_rotation: 10.0
+    scale_range: [0.9, 1.1]
+    noise_std: 0.02
+    p_noise: 0.5
+
+output:
+  dir: runs/ablations/data_scaling
+  save_best: true
+  log_interval: 20
+  checkpoint_interval: 0
+  eval_interval_steps: 92

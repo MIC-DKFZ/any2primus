@@ -1,0 +1,39 @@
+# Table 2a: Direct 3D PrimusV3-S CLIP control (8 samples/step, no teacher).
+
+dataset:
+  cache_dir: data/cache_2mm160
+  input_shape: [160, 160, 160]
+  num_workers: 8
+  max_train_samples: null
+  max_val_samples: null
+
+model:
+  proj_dim: 512
+  objective: siglip
+  text_model_name: cxr_bert
+  text_lora_rank: 8
+  text_lora_alpha: 16.0
+  text_pretrained: true
+  text_max_length: 256
+  text_pool: cls
+  grad_checkpointing: true
+
+training:
+  epochs: 20
+  batch_size: 8
+  val_batch_size: 4
+  grad_accumulation: 4
+  grad_cache: false
+  encoder_lr: 3.0e-4
+  head_lr: 3.0e-4
+  weight_decay: 1.0e-4
+  warmup_epochs: 2
+  mixed_precision: true
+  augment_3d: false
+  seed: 20260812
+
+output:
+  dir: runs/ablations/direct3d_n8
+  log_interval: 50
+  eval_interval_frac: 0.25
+  checkpoint_interval: 0

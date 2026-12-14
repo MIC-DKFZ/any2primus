@@ -1,0 +1,42 @@
+# Table 2a: Direct 3D PrimusV3-S CLIP control (512 samples/step via GradCache + all-gather).
+# On 16 GPUs: 16 * batch_size(8) * grad_accumulation(4) = 512.
+# For N GPUs, adjust grad_accumulation via --set training.grad_accumulation=$((512 / (N * 8))).
+
+dataset:
+  cache_dir: data/cache_2mm160
+  input_shape: [160, 160, 160]
+  num_workers: 8
+  prefetch_factor: 2
+  max_train_samples: null
+  max_val_samples: null
+
+model:
+  proj_dim: 512
+  objective: siglip
+  text_model_name: cxr_bert
+  text_lora_rank: 8
+  text_lora_alpha: 16.0
+  text_pretrained: true
+  text_max_length: 256
+  text_pool: cls
+  grad_checkpointing: true
+
+training:
+  epochs: 30
+  batch_size: 8
+  val_batch_size: 4
+  grad_accumulation: 4
+  grad_cache: true
+  encoder_lr: 5.0e-4
+  head_lr: 5.0e-4
+  weight_decay: 1.0e-4
+  warmup_epochs: 2
+  mixed_precision: true
+  augment_3d: false
+  seed: 20260812
+
+output:
+  dir: runs/ablations/direct3d_n512
+  log_interval: 10
+  eval_interval_frac: 0
+  checkpoint_interval: 0

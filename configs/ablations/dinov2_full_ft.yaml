@@ -1,0 +1,51 @@
+# Section 5.2: End-to-end full DINOv2-L fine-tuning control (backbone_lr=5e-6, batch=2).
+
+dataset:
+  name: mlarray_ct_rate_report
+  root_dir: data/ct_rate_mlarray
+  num_slices: 96
+  img_size: 224
+  hu_preset: lung
+  num_workers: 6
+  prefetch_factor: 3
+  max_train_samples: 10000
+  max_val_samples: 2000
+  text_field: findings_impression
+
+model:
+  backbone_name: dinov2_vit_l
+  text_model_name: cxr_bert
+  proj_dim: 512
+  objective: siglip
+  lora_rank: 0
+  full_finetune: true
+  lora_patch_embed: false
+  text_lora_rank: 8
+  text_lora_alpha: 16.0
+  num_views: 1
+  pretrained: true
+  text_pretrained: true
+  text_max_length: 256
+  text_pool: cls
+  grad_checkpointing: true
+
+training:
+  epochs: 40
+  batch_size: 2
+  grad_accumulation: 1
+  grad_cache: false
+  amp_dtype: bf16
+  optimizer: adamw
+  lr: 1.0e-4
+  backbone_lr: 5.0e-6
+  weight_decay: 1.0e-4
+  warmup_epochs: 1
+  scheduler: cosine
+  mixed_precision: true
+  seed: 20260731
+
+output:
+  dir: runs/ablations/dinov2_full_ft
+  save_best: true
+  log_interval: 25
+  checkpoint_interval: 0

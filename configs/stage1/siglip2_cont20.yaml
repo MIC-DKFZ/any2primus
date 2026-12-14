@@ -1,0 +1,60 @@
+# Stage 1: SigLIP2 ViT-L (256px) 20-epoch cosine-restart continuation (run twice via --init-from).
+
+dataset:
+  name: mlarray_ct_rate_report
+  root_dir: data/ct_rate_mlarray
+  num_slices: 96
+  img_size: 256
+  hu_preset: multi
+  num_workers: 6
+  prefetch_factor: 3
+  scan_texts: true
+  file_list_cache_dir: data/filelist_cache
+  max_val_samples: 4000
+  text_field: findings_impression
+  img_augment: false
+  text_augment: true
+
+model:
+  backbone_name: siglip2_vit_l
+  text_model_name: cxr_bert
+  proj_dim: 512
+  objective: siglip
+  lora_rank: 8
+  lora_alpha: 16.0
+  text_lora_rank: 8
+  text_lora_alpha: 16.0
+  num_views: 1
+  pretrained: true
+  text_pretrained: true
+  text_max_length: 256
+  text_pool: cls
+  grad_checkpointing: true
+  pooling: attn
+
+training:
+  epochs: 20
+  batch_size: 16
+  grad_accumulation: 1
+  grad_cache: false
+  amp_dtype: bf16
+  optimizer: adamw
+  lr: 8.485e-5
+  weight_decay: 1.0e-4
+  warmup_epochs: 1
+  scheduler: cosine
+  mixed_precision: true
+  augment:
+    p_flip_h: 0.0
+    p_flip_v: 0.0
+    max_rotation: 10.0
+    scale_range: [0.9, 1.1]
+    noise_std: 0.02
+    p_noise: 0.5
+
+output:
+  dir: runs/stage1/siglip2_cont20
+  save_best: true
+  log_interval: 50
+  checkpoint_interval: 0
+  eval_interval_frac: 1
