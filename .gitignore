@@ -9,12 +9,12 @@ build/
 .pytest_cache/
 .ruff_cache/
 
-# Data, caches, checkpoints, and outputs
-data/
-runs/
-outputs/
-results/
-checkpoints/
+# Data, caches, checkpoints, and outputs (root-anchored so package/script subdirs named data/ are tracked)
+/data/
+/runs/
+/outputs/
+/results/
+/checkpoints/
 *.pt
 *.pth
 *.ckpt
