@@ -33,6 +33,7 @@ from any2primus.data.resample import (
     normalize_image_intensity,
     resample_to_target_spacing,
 )
+from any2primus.data.transforms import norm_for_backbone
 from any2primus.model.clip import PrimusGlobalCLIP
 from any2primus.utils import compute_retrieval_metrics, format_retrieval_table
 
@@ -223,7 +224,13 @@ def main() -> None:
     N = len(files)
     print(f"'{args.split}' pool: {N} volumes", flush=True)
 
-    native_embs, texts = embed_native(teacher, eval_loader, device, img_size)
+    teacher_norm = ds_cfg.get("normalization") or norm_for_backbone(
+        tcfg["model"].get("backbone_name", "")
+    )
+    hu_preset = ds_cfg.get("hu_preset", "multi")
+    native_embs, texts = embed_native(
+        teacher, eval_loader, device, img_size, hu_preset=hu_preset, normalization=teacher_norm
+    )
     assert len(texts) == N
     txt_embs = embed_text(teacher, texts, device)
     print(format_retrieval_table(
@@ -270,7 +277,9 @@ def main() -> None:
                 resampled = resampled[perm]
                 sel = np.linspace(0, resampled.shape[0] - 1, num_slices, dtype=int)
                 raw = torch.from_numpy(np.ascontiguousarray(resampled[sel], dtype=np.float32))
-                x = preprocess_raw_ct_slices(raw[None].to(device), img_size)
+                x = preprocess_raw_ct_slices(
+                    raw[None].to(device), img_size, hu_preset, teacher_norm
+                )
                 with torch.no_grad(), autocast("cuda"):
                     emb = teacher.encode_image(x)
                 embs.append(emb.float().cpu())

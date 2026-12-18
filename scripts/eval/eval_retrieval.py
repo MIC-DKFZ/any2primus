@@ -29,6 +29,7 @@ from any2primus.data.resample import (
     normalize_image_intensity,
     resample_to_target_spacing,
 )
+from any2primus.data.transforms import norm_for_backbone
 from any2primus.model import PrimusGlobalCLIP, build_clip_model
 
 STOP_REQUESTED = False
@@ -278,6 +279,11 @@ def main() -> None:
         ds_cfg = cfg["dataset"]
         mode = "student"
 
+    normalization = ds_cfg.get("normalization") or (
+        norm_for_backbone(cfg.get("model", {}).get("backbone_name", ""))
+        if mode == "teacher"
+        else None
+    )
     dataset = ManifestDataset(
         manifest,
         args.mlarray_root,
@@ -285,7 +291,7 @@ def main() -> None:
         ds_cfg.get("num_slices", 96),
         ds_cfg.get("img_size", 224),
         ds_cfg.get("hu_preset", "multi"),
-        ds_cfg.get("normalization"),
+        normalization,
     )
     embeddings_out = args.embeddings_out or args.out.with_suffix(".npz")
     embeddings_out.parent.mkdir(parents=True, exist_ok=True)
@@ -299,6 +305,11 @@ def main() -> None:
         "text_checkpoint_sha256": file_sha256(args.text_checkpoint)
         if args.model == "student" and args.text_checkpoint
         else None,
+        **(
+            {"normalization": normalization}
+            if args.model == "teacher" and normalization != "imagenet"
+            else {}
+        ),
     }
     identity_path = cache_dir / "identity.json"
     if identity_path.exists():

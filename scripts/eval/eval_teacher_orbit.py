@@ -26,7 +26,7 @@ from torch.amp import autocast
 from tqdm import tqdm
 
 from any2primus.data.mlarray_ct_rate_report import build_clip_ct_rate_loaders
-from any2primus.data.transforms import VolumeAugmentor
+from any2primus.data.transforms import VolumeAugmentor, norm_for_backbone
 from any2primus.utils import compute_retrieval_metrics, format_retrieval_table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "train"))
@@ -36,7 +36,10 @@ from precompute_teacher_targets import build_clip, preprocess_raw_ct_slices
 
 
 @torch.no_grad()
-def embed_clean_and_orbit(model, augmentor, eval_loader, device, img_size, max_draws):
+def embed_clean_and_orbit(
+    model, augmentor, eval_loader, device, img_size, max_draws,
+    hu_preset="multi", normalization=None,
+):
     """Returns (clean_embs, orbit_embs, texts).
 
     clean_embs: (N, D) no-augmentation baseline (sanity check vs. the documented
@@ -47,7 +50,13 @@ def embed_clean_and_orbit(model, augmentor, eval_loader, device, img_size, max_d
     clean, orbit, texts = [], [], []
     for x, batch_texts in tqdm(eval_loader, desc="teacher (clean + orbit draws)"):
         x_clean = torch.cat(
-            [preprocess_raw_ct_slices(raw[None].to(device), img_size) for raw in x], dim=0
+            [
+                preprocess_raw_ct_slices(
+                    raw[None].to(device), img_size, hu_preset, normalization
+                )
+                for raw in x
+            ],
+            dim=0,
         )
         with autocast("cuda"):
             emb_clean = model.encode_image(x_clean)
@@ -122,8 +131,14 @@ def main() -> None:
     N = len(eval_loader.dataset.files)
     print(f"'{args.split}' pool: {N} volumes", flush=True)
 
+    teacher_norm = ds_cfg.get("normalization") or norm_for_backbone(
+        cfg["model"].get("backbone_name", "")
+    )
+    hu_preset = ds_cfg.get("hu_preset", "multi")
     clean_embs, orbit_embs, texts = embed_clean_and_orbit(
-        model, augmentor, eval_loader, device, img_size, args.max_draws)
+        model, augmentor, eval_loader, device, img_size, args.max_draws,
+        hu_preset=hu_preset, normalization=teacher_norm,
+    )
     assert len(texts) == N
     txt_embs = embed_text(model, texts, device)
 

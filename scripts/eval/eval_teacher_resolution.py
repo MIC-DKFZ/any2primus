@@ -25,6 +25,7 @@ from tqdm import tqdm
 
 from any2primus.data.mlarray_ct_rate_report import build_clip_ct_rate_loaders
 from any2primus.data.resample import resample_to_target_spacing
+from any2primus.data.transforms import norm_for_backbone
 from any2primus.utils import compute_retrieval_metrics, format_retrieval_table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "train"))
@@ -73,7 +74,7 @@ def _identity_collate(batch):
 
 
 @torch.no_grad()
-def embed_native(model, eval_loader, device, img_size):
+def embed_native(model, eval_loader, device, img_size, hu_preset="multi", normalization=None):
     """Recompute the teacher's OWN native-sampling embeddings (sanity check
     against the documented ~20.75 reference) and collect matched report
     texts, in the SAME deterministic file order `eval_loader.dataset.files`
@@ -85,7 +86,13 @@ def embed_native(model, eval_loader, device, img_size):
         # preserve the established per-volume-resize pattern from
         # precompute_clip.py's own --gpu-preprocess path.
         x = torch.cat(
-            [preprocess_raw_ct_slices(raw[None].to(device), img_size) for raw in x], dim=0
+            [
+                preprocess_raw_ct_slices(
+                    raw[None].to(device), img_size, hu_preset, normalization
+                )
+                for raw in x
+            ],
+            dim=0,
         )
         with autocast("cuda"):
             emb = model.encode_image(x)
@@ -110,7 +117,7 @@ def embed_text(model, texts, device, batch_size=32):
 
 @torch.no_grad()
 def embed_isotropic(model, files, imgs_dir, target_spacing, num_slices, device, img_size,
-                     num_workers, out_path):
+                     num_workers, out_path, hu_preset="multi", normalization=None):
     """Resumable: `out_path` accumulates one row per file; a walltime kill and
     resubmit of the identical command skips every already-attempted row."""
     N = len(files)
@@ -135,7 +142,9 @@ def embed_isotropic(model, files, imgs_dir, target_spacing, num_slices, device, 
         last_save = time.time()
         for idx, raw, ok in tqdm(loader, total=len(remaining), desc="isotropic"):
             if ok:
-                x = preprocess_raw_ct_slices(raw.unsqueeze(0).to(device), img_size)
+                x = preprocess_raw_ct_slices(
+                    raw.unsqueeze(0).to(device), img_size, hu_preset, normalization
+                )
                 with autocast("cuda"):
                     emb = model.encode_image(x)
                 embs[idx] = emb.squeeze(0).float().cpu().numpy()
@@ -219,7 +228,13 @@ def main():
     N = len(files)
     print(f"'{args.split}' pool: {N} volumes (deduplicated unique reports)", flush=True)
 
-    native_embs, texts = embed_native(model, eval_loader, device, img_size)
+    teacher_norm = ds_cfg.get("normalization") or norm_for_backbone(
+        cfg["model"].get("backbone_name", "")
+    )
+    hu_preset = ds_cfg.get("hu_preset", "multi")
+    native_embs, texts = embed_native(
+        model, eval_loader, device, img_size, hu_preset=hu_preset, normalization=teacher_norm
+    )
     assert len(texts) == N, f"native pass returned {len(texts)} rows, expected {N}"
     txt_embs = embed_text(model, texts, device)
 
@@ -235,7 +250,7 @@ def main():
 
     iso_embs, iso_done = embed_isotropic(
         model, files, eval_ds.imgs_dir, target_spacing, num_slices, device, img_size,
-        args.num_workers, iso_cache,
+        args.num_workers, iso_cache, hu_preset=hu_preset, normalization=teacher_norm,
     )
     # Rows that failed isotropic resampling keep an all-zero embedding, which
     # would corrupt cosine similarity -- drop them from BOTH sides before

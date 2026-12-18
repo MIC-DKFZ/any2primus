@@ -135,7 +135,7 @@ def build_clip(cfg: dict, ckpt_path: str, device) -> AnyMC3DCLIP:
 
 def build_report_dataset(
     ds_cfg, split, max_samples, file_list_cache_dir, num_slices=None, gpu_preprocess=False,
-    no_dedup_valid=False,
+    no_dedup_valid=False, normalization: str | None = None,
 ):
     dedup = split == "valid" and not no_dedup_valid
     # The CLI uses train/valid to match the cache layout, while the report
@@ -158,8 +158,35 @@ def build_report_dataset(
         scan_texts=True,
         dedup_text=dedup,
         cache_dir=file_list_cache_dir,       # reuse the deterministic file list
+        normalization=normalization,
         return_raw_slices=gpu_preprocess,
     )                                        # (avoids a per-shard GPFS scan storm)
+
+
+def verify_teacher_valid_retrieval(
+    metrics: dict[str, float],
+    n_samples: int,
+    *,
+    min_auc: float = 0.70,
+    allow_degraded: bool = False,
+) -> None:
+    """Fail loudly before marking a valid cache complete if the teacher collapsed.
+
+    A normalization or preprocessing mismatch (e.g. ImageNet norm fed to a
+    SigLIP2 backbone trained on [-1, 1]) can collapse global image embeddings
+    while leaving dense targets finite; catching near-chance retrieval AUC here
+    prevents poisoning downstream distillation runs.
+    """
+    if allow_degraded or n_samples < 64:
+        return
+    mean_auc = float(metrics.get("mean_auc", 0.0))
+    if mean_auc < min_auc:
+        raise RuntimeError(
+            f"Teacher self-retrieval collapsed on valid (mean_auc={mean_auc:.4f} < {min_auc:.2f}, "
+            f"mean_R@1={metrics.get('mean_R@1', 0.0):.2f}%, n={n_samples}); refusing to write "
+            f".complete. Check input normalization / checkpoint config or pass "
+            f"--allow-degraded-teacher if this is intentional."
+        )
 
 
 def merge_shards(args, ds_cfg):
@@ -197,7 +224,6 @@ def merge_shards(args, ds_cfg):
     if txt is not None:
         kw["txt_embs"] = txt
     np.savez(meta_path, **kw)
-    (cache_root / args.split / ".complete").write_text(f"{N}\n")
     print(f"merge: wrote {meta_path} ({N} rows from {W} shards); "
           f"mean_norm={np.linalg.norm(embs, axis=1).mean():.3f}", flush=True)
     if getattr(args, "dense_grid_size", 0) and args.dense_grid_size > 0:
@@ -229,6 +255,10 @@ def merge_shards(args, ds_cfg):
         m = compute_retrieval_metrics(torch.from_numpy(embs), torch.from_numpy(txt))
         print(format_retrieval_table(m, title="TEACHER self-retrieval on cached valid"),
               flush=True)
+        verify_teacher_valid_retrieval(
+            m, N, allow_degraded=getattr(args, "allow_degraded_teacher", False)
+        )
+    (cache_root / args.split / ".complete").write_text(f"{N}\n")
 
 
 @torch.no_grad()
@@ -275,7 +305,11 @@ def main():
     )
     ap.add_argument(
         "--force-norm", default=None, choices=["imagenet", "siglip"],
-        help="override the auto-selected (norm_for_backbone) normalization used by --gpu-preprocess.",
+        help="override the auto-selected (norm_for_backbone) normalization for both CPU and GPU paths.",
+    )
+    ap.add_argument(
+        "--allow-degraded-teacher", action="store_true",
+        help="write .complete even if valid teacher self-retrieval AUC collapses below 0.70.",
     )
     args = ap.parse_args()
     if args.dense_teacher_layer > 0 and args.dense_grid_size <= 0:
@@ -288,7 +322,12 @@ def main():
         ds_cfg["root_dir"] = args.dataset_root
     if args.internal_valid:
         ds_cfg["transport_internal_val"] = True
-    teacher_norm = args.force_norm or norm_for_backbone(cfg["model"].get("backbone_name", ""))
+    teacher_norm = (
+        args.force_norm
+        or ds_cfg.get("normalization")
+        or norm_for_backbone(cfg["model"].get("backbone_name", ""))
+    )
+    print(f"Teacher input normalization: {teacher_norm}", flush=True)
 
     if args.merge:
         merge_shards(args, ds_cfg)
@@ -297,7 +336,8 @@ def main():
     if args.scan_only:
         ds = build_report_dataset(ds_cfg, args.split, args.max_samples,
                                   args.file_list_cache_dir, args.num_slices,
-                                  no_dedup_valid=args.full_valid_pool)
+                                  no_dedup_valid=args.full_valid_pool,
+                                  normalization=teacher_norm)
         print(f"scan-only {args.split}: {len(ds)} files, cache seeded.", flush=True)
         return
 
@@ -311,7 +351,8 @@ def main():
 
     ds = build_report_dataset(ds_cfg, args.split, args.max_samples,
                               args.file_list_cache_dir, args.num_slices, args.gpu_preprocess,
-                              no_dedup_valid=args.full_valid_pool)
+                              no_dedup_valid=args.full_valid_pool,
+                              normalization=teacher_norm)
     N = len(ds)
 
     W = max(1, args.num_shards)
@@ -556,7 +597,6 @@ def main():
     if W > 1:
         (cache_dir / f".complete_shard{args.shard_id}of{W}").write_text(f"{idx}\n")
     else:
-        (cache_dir / ".complete").write_text(f"{idx}\n")
         if args.split == "valid":
             # Sanity: teacher self-retrieval on this exact cached pool — the ceiling
             # the distilled student is compared against.
@@ -564,6 +604,10 @@ def main():
                                           torch.from_numpy(txt_all[:idx]))
             print(format_retrieval_table(m, title="TEACHER self-retrieval on cached valid"),
                   flush=True)
+            verify_teacher_valid_retrieval(
+                m, idx, allow_degraded=args.allow_degraded_teacher
+            )
+        (cache_dir / ".complete").write_text(f"{idx}\n")
 
 
 if __name__ == "__main__":
