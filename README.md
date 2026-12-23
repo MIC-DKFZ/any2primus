@@ -19,7 +19,7 @@ Any2Primus learns 3D chest-CT vision–language representations using only ordin
   ┌─────────────────────────────────────────────────────────────────────┐
   │ Stage 1: Slice-Wise 2D Teacher (discarded after distillation)       │
   │  • 96 axial slices × 3 HU windows (lung / mediastinal / bone)       │
-  │  • Pretrained 2D ViT-L (DINOv2 / DINOv3 / PE-336) + rank-8 LoRA     │
+  │  • Pretrained 2D ViT-L (DINOv2 / DINOv3 / PE-336 / SigLIP2) + LoRA  │
   │  • Permutation-invariant query attention pooling (305.0M params)    │
   │  • CXR-BERT + rank-8 LoRA, aligned with pairwise SigLIP loss        │
   └──────────────────────────────┬──────────────────────────────────────┘
@@ -172,7 +172,7 @@ done
 
 ### 2.2 Precompute Teacher Targets & Shared 2-mm 160³ Student Volumes
 
-Extract each teacher's 512-d global embeddings and $10^3 \times 1024$ dense patch-token grids, then build the shared 2-mm isotropic $160^3$ student volume cache once:
+Extract each teacher's 512-d global embeddings and $10^3 \times 1024$ dense patch-token grids, then build the shared 2-mm isotropic $160^3$ student volume cache once. `precompute_teacher_targets.py` automatically selects each backbone's native normalization (`imagenet` for DINOv2/DINOv3; `siglip` `[-1, 1]` for PE-336 and SigLIP2) and verifies non-collapsed valid-split self-retrieval before marking a cache `.complete`:
 
 ```bash
 # 1) Precompute teacher global + dense targets (train and valid)
@@ -219,6 +219,8 @@ python scripts/train/distill_joint3.py \
     --dense-loss-weight 0.25 --dense-reg-weight 0.1 \
     --ema-decay 0.999 --seed 3407 --resume auto
 ```
+
+*(For four-head **All4** distillation including SigLIP2, pass `--target-cache-dirs data/targets/dinov2,data/targets/dinov3,data/targets/pe336,data/targets/siglip2 --teacher-tags dinov2,dinov3,pe336,siglip2` to the same script.)*
 
 **Single-teacher students (Table 3 & Table 7):**
 
@@ -532,7 +534,7 @@ for VARIANT in single_dinov2_global single_dinov2_dense; do
         --image-cache data/cache_2mm160 \
         --mask-cache data/seg_masks_2mm \
         --out-dir "results/table7/${VARIANT}_${MODE}" \
-        --epochs 30 --batch-size 4 --grad-accum 2 --input-shape 160,160,160 \
+        --epochs 30 --batch-size 1 --grad-accum 8 --input-shape 160,160,160 \
         --encoder-lr 3e-5 --lr 3e-4 --warmup-epochs 2 --resume auto
   done
 done
