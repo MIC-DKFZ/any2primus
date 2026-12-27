@@ -56,10 +56,11 @@ Public inference checkpoints and paired `CXR-BERT` text towers are hosted on Hug
 | Variant | Input Tensor | Preprocessing | Training Data | CT-RATE 1,493 Retrieval (I2T / T2I / Mean R@1) | CT-RATE Zero-Shot AUROC (`n=1,516`) | CT-RATE Official 3,039 Cls AUROC (Lin / LoRA / Full) | CT-RATE 117-Class Seg Dice (Lin / LoRA / Full) |
 |---|---|---|---|---:|---:|---:|---:|
 | **`joint3`** (norm-fixed `p2_09`, 3 heads) | `(B, 1, 160, 160, 160)` | 2-mm isotropic resample, clip `[-1000, 200]` HU → `[-1, 1]` | CT-RATE | `24.45 / 25.20 / 24.82` (PE-336) · `24.31 / 23.99 / 24.15` (DINOv2) · `22.04 / 22.79 / 22.41` (DINOv3) | `0.7410` (DINOv2) · `0.7574` (DINOv3) · **`0.7649`** (PE-336) | **`0.8586`** / **`0.8589`** / `0.8667` | **`0.2914`** / `0.6488` / `0.7308` |
-| **`base_192`** (Joint4 192³, 3-window) | `(B, 3, 192, 192, 192)` | 192 axial slices, `192×192`, 3 HU windows, ImageNet norm | CT-RATE + Merlin + CancerVerse + nnU-Net | **`30.61 / 29.62 / 30.12`** `[28.05, 32.25]` | `0.7141` (`192³`) | `0.8391` / `0.8521` / **`0.8683`** | `0.2471` / **`0.6797`** / **`0.7488`** |
+| **`base_192`** (Joint4 192³, 3-window) | `(B, 3, 192, 192, 192)` | 192 axial slices, `192×192`, 3 HU windows, ImageNet norm | CT-RATE + Merlin + CancerVerse + nnU-Net | **`30.61 / 29.62 / 30.12`** `[28.05, 32.25]` | `0.7141` (`192³`) | `0.8391` / `0.8521` / **`0.8683`** | `0.2471` / **`0.6797`** / `0.7488` |
+| **`v3_full_joint`** (6-ep Pair-OT full FT from `base_192`) | `(B, 3, 192, 192, 192)` | 192 axial slices, `192×192`, 3 HU windows, ImageNet norm | CT-RATE + Merlin + CancerVerse + nnU-Net (+ local Pair-OT) | `28.94 / 28.55 / 28.74` `[26.60, 30.92]` | `0.7033` (`192³`) | `0.8374` / `0.8526` / `0.8676` | `0.2359` / `0.6795` / **`0.7512`** |
 | **`base_160`** (Joint4 160³, 3-window) | `(B, 3, 160, 160, 160)` | 160 axial slices, `160×160`, 3 HU windows, ImageNet norm | CT-RATE + Merlin + CancerVerse + nnU-Net | `27.80 / 28.89 / 28.34` `[26.29, 30.45]` | *not yet evaluated* | *not yet evaluated* | *not yet evaluated* |
 
-All numbers in the table above are measured directly on the released Hugging Face weights. For **`joint3`**, the norm-fixed `p2_09` checkpoint lifts the PE-336 head to **`24.82%`** Mean R@1 (`49.41%` R@5, `59.23%` R@10, AUC `0.9758`; `+0.73 pp` R@1 / `+2.84 pp` R@5 over Table 1's pre-normfix `p2_07` checkpoint) and makes PE-336 the strongest head for both retrieval and zero-shot classification. **`base_160`** reaches `28.34%` Mean R@1 (`51.02%` R@5, `60.27%` R@10; `-1.78 pp` `[-3.13, -0.44]` vs. `base_192`, and `+1.27 pp` above the 192³ COLIPRI author checkpoint).
+All numbers in the table above are measured directly on the released Hugging Face weights. On full-pool abdominal (**Merlin**, `n=4,000`) and multi-region oncology (**CancerVerse**, `n=1,131`) retrieval, **`v3_full_joint`** leads with **`37.75%`** Mean R@1 (`37.38%` I2T / `38.13%` T2I, `63.30%` R@5) on Merlin and **`32.98%`** Mean R@1 (`33.60%` I2T / `32.36%` T2I, `61.23%` R@5) on CancerVerse (`28.38%` 4-dataset full macro), followed by **`base_192`** (`35.15%` Merlin / `32.71%` CancerVerse / `27.91%` macro), both far above the 96-slice Joint4 2D teacher (`19.95%` Merlin / `22.94%` CancerVerse); full-pool Merlin/CancerVerse evaluation for `base_160` and zero-shot `joint3` is in progress. For **`joint3`**, the norm-fixed `p2_09` checkpoint lifts the PE-336 head to **`24.82%`** Mean R@1 (`49.41%` R@5, `59.23%` R@10, AUC `0.9758`; `+0.73 pp` R@1 / `+2.84 pp` R@5 over Table 1's pre-normfix `p2_07` checkpoint) and makes PE-336 the strongest head for both retrieval and zero-shot classification. **`base_160`** reaches `28.34%` Mean R@1 (`51.02%` R@5, `60.27%` R@10; `-1.78 pp` `[-3.13, -0.44]` vs. `base_192`, and `+1.27 pp` above the 192³ COLIPRI author checkpoint).
 
 ### Quick Start in Python
 
@@ -69,7 +70,7 @@ import torch
 from any2primus import load_pretrained, preprocess_ct_volume
 
 # Load a vision-language model (downloads automatically from dzimmerdkfz/any2primus)
-# Variants: "base_192", "base_160", or "joint3" (with head="dinov2" | "dinov3" | "pe336")
+# Variants: "base_192", "base_160", "v3_full_joint", or "joint3" (head="dinov2" | "dinov3" | "pe336")
 model = load_pretrained("base_192", device="cuda")
 
 # Preprocess a raw Hounsfield-unit (D, H, W) CT volume (pass spacing_zyx for "joint3")
@@ -88,7 +89,7 @@ encoder = load_pretrained("joint3", with_text=False, device="cuda")
 
 ### Running Evaluation & Transfer Scripts Directly from Hugging Face
 
-The evaluation and transfer CLIs accept `--hf-model {base_192,base_160,joint3}` (and `--hf-head {dinov2,dinov3,pe336}` for `joint3`) in place of local checkpoint paths:
+The evaluation and transfer CLIs accept `--hf-model {base_192,base_160,v3_full_joint,joint3}` (and `--hf-head {dinov2,dinov3,pe336}` for `joint3`) in place of local checkpoint paths:
 
 ```bash
 # CT-RATE 1,493 retrieval with released base_192 or joint3

@@ -173,7 +173,12 @@ class LoRATextEncoder(nn.Module):
         # LoRA modules added below are the only trainable text-backbone weights.
         for parameter in self.bert.parameters():
             parameter.requires_grad_(False)
-        self.lora_module_names = self._inject_lora(lora_rank, lora_alpha)
+        if lora_rank > 0:
+            self.lora_module_names = self._inject_lora(lora_rank, lora_alpha)
+        elif lora_rank == 0:
+            self.lora_module_names = ()
+        else:
+            raise ValueError(f"text LoRA rank must be non-negative, got {lora_rank}")
 
         if grad_checkpointing:
             # Decoder cache is incompatible with activation checkpointing and is

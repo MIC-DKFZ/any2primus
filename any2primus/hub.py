@@ -68,6 +68,21 @@ PRETRAINED_MODELS: dict[str, PretrainedSpec] = {
             )
         },
     ),
+    "v3_full_joint": PretrainedSpec(
+        name="v3_full_joint",
+        model_file="v3_full_joint/model.pt",
+        input_channels=3,
+        input_shape=(192, 192, 192),
+        preprocessing="multi_window",
+        default_head="default",
+        heads={},
+        text_towers={
+            "default": (
+                "text_towers/v3_full_joint_cxr_bert/text_tower.pt",
+                "text_towers/v3_full_joint_cxr_bert/config.yaml",
+            )
+        },
+    ),
     "joint3": PretrainedSpec(
         name="joint3",
         model_file="joint3/model.pt",

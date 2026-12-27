@@ -18,11 +18,12 @@ from any2primus.model import PrimusGlobalCLIP, ProjectionHead
 
 
 def test_registry_and_head_resolution() -> None:
-    assert set(hub.PRETRAINED_MODELS) == {"base_192", "base_160", "joint3"}
+    assert set(hub.PRETRAINED_MODELS) == {"base_192", "base_160", "v3_full_joint", "joint3"}
 
-    spec, hname, hidx = hub._resolve_spec_and_head("base_192")
-    assert spec.input_channels == 3 and spec.input_shape == (192, 192, 192)
-    assert hname == "default" and hidx == -1
+    for variant in ("base_192", "v3_full_joint"):
+        spec, hname, hidx = hub._resolve_spec_and_head(variant)
+        assert spec.input_channels == 3 and spec.input_shape == (192, 192, 192)
+        assert hname == "default" and hidx == -1
 
     spec, hname, hidx = hub._resolve_spec_and_head("joint3")
     assert spec.input_channels == 1 and spec.input_shape == (160, 160, 160)
