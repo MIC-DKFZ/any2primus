@@ -17,6 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import yaml
+from dynamic_network_architectures.architectures.primus import Primus
 from torch.amp import autocast
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
@@ -24,11 +25,11 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
 from any2primus.distill import build_student
+from any2primus.hub import DEFAULT_REPO_ID, PRETRAINED_MODELS, download_pretrained
 from any2primus.model import PrimusGlobalCLIP
 from any2primus.model.lora import LoRALinear
 from any2primus.utils import DiceMeter, format_dice_table
 from any2primus.utils.wandb import WandbLogger
-from dynamic_network_architectures.architectures.primus import Primus
 
 
 class MaskCLIPAttention(nn.Module):
@@ -138,7 +139,9 @@ class SegDataset(Dataset):
         else:
             image = np.asarray(self.images[row], dtype=np.float32)
         mask = np.asarray(self.masks[index], dtype=np.int64).copy()
-        image = torch.from_numpy(image.copy()).unsqueeze(0)
+        image = torch.from_numpy(image.copy())
+        if image.ndim == 3:
+            image = image.unsqueeze(0)
         mask = torch.from_numpy(mask)
         if self.augment:
             # Image and semantic target are transformed together.
@@ -156,12 +159,15 @@ class DenseEncoder(nn.Module):
         checkpoint: str,
         input_shape: tuple[int, int, int],
         model_config: str | None = None,
+        input_channels: int = 1,
     ):
         super().__init__()
         self.model_config = model_config
         self.kind = kind
         if kind == "distilled":
-            self.encoder = build_student("primus_v3s", input_shape=input_shape)
+            self.encoder = build_student(
+                "primus_v3s", input_channels=input_channels, input_shape=input_shape
+            )
             payload = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
             state = payload.get("model", payload)
             # Multi-head dense-distillation checkpoints keep the shared encoder
@@ -169,7 +175,11 @@ class DenseEncoder(nn.Module):
             if any(key.startswith("student.") for key in state):
                 state = {key[len("student."):]: value for key, value in state.items()
                          if key.startswith("student.")}
-            self.encoder.load_state_dict(state, strict=True)
+            missing, unexpected = self.encoder.load_state_dict(state, strict=False)
+            if set(missing) - {"head.weight", "head.bias"} or unexpected:
+                raise RuntimeError(
+                    f"Incompatible student checkpoint: missing={missing}, unexpected={unexpected}"
+                )
             self.channels = self.encoder.embed_dim
             self.grid_shape = tuple(self.encoder.token_grid_shape)
         elif kind == "global_clip":
@@ -246,10 +256,13 @@ class PrimusSeg(nn.Module):
         input_shape: tuple[int, int, int],
         model_config: str | None = None,
         warm_start_probe: str | None = None,
+        input_channels: int = 1,
     ):
         super().__init__()
         self.mode = mode
-        self.encoder = DenseEncoder(kind, checkpoint, input_shape, model_config)
+        self.encoder = DenseEncoder(
+            kind, checkpoint, input_shape, model_config, input_channels=input_channels
+        )
         if mode == "probe":
             for p in self.encoder.parameters():
                 p.requires_grad_(False)
@@ -369,9 +382,17 @@ def save_checkpoint(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--kind", choices=("distilled", "colibri"), required=True)
+    ap.add_argument("--kind", choices=("distilled", "colibri"), default="distilled")
     ap.add_argument("--mode", choices=("probe", "lora", "full", "full_probe"), required=True)
-    ap.add_argument("--checkpoint", required=True)
+    ap.add_argument("--checkpoint", default=None)
+    ap.add_argument(
+        "--hf-model",
+        choices=tuple(PRETRAINED_MODELS),
+        default=None,
+        help="download a released Any2Primus vision checkpoint from Hugging Face Hub",
+    )
+    ap.add_argument("--hf-repo", default=DEFAULT_REPO_ID)
+    ap.add_argument("--input-channels", type=int, default=None)
     ap.add_argument("--warm-start-probe", default=None,
                     help="optional linear-probe segmentation checkpoint for mode=full_probe")
     ap.add_argument("--image-cache", required=True)
@@ -389,8 +410,24 @@ def main() -> None:
     ap.add_argument("--resume", default="auto")
     ap.add_argument("--max-train-steps", type=int, default=0)
     ap.add_argument("--skip-validation", action="store_true")
-    ap.add_argument("--input-shape", type=parse_shape, default=(96, 160, 160))
+    ap.add_argument("--input-shape", type=parse_shape, default=None)
     args = ap.parse_args()
+
+    if args.hf_model:
+        assets = download_pretrained(args.hf_model, with_text=False, repo_id=args.hf_repo)
+        args.checkpoint = str(assets["checkpoint"])
+        args.kind = "distilled"
+        if args.input_channels is None:
+            args.input_channels = assets["input_channels"]
+        if args.input_shape is None:
+            args.input_shape = assets["input_shape"]
+    else:
+        if not args.checkpoint:
+            ap.error("--checkpoint is required unless --hf-model is given")
+        if args.input_channels is None:
+            args.input_channels = 1
+        if args.input_shape is None:
+            args.input_shape = (96, 160, 160)
 
     signal.signal(signal.SIGUSR1, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
@@ -420,6 +457,7 @@ def main() -> None:
     model = PrimusSeg(
         args.kind, args.checkpoint, args.mode, args.input_shape,
         warm_start_probe=args.warm_start_probe,
+        input_channels=args.input_channels,
     ).to(device)
     trainable = [p for p in model.parameters() if p.requires_grad]
     n_train = sum(p.numel() for p in trainable)

@@ -24,12 +24,13 @@ from any2primus.data.mlarray_ct_rate_report import (
     _extract_text,
     _read_source_data,
 )
-from any2primus.data.resample import (
-    center_crop_or_pad,
-    normalize_image_intensity,
-    resample_to_target_spacing,
-)
 from any2primus.data.transforms import norm_for_backbone
+from any2primus.hub import (
+    DEFAULT_REPO_ID,
+    PRETRAINED_MODELS,
+    download_pretrained,
+    preprocess_ct_volume,
+)
 from any2primus.model import PrimusGlobalCLIP, build_clip_model
 
 STOP_REQUESTED = False
@@ -59,6 +60,7 @@ class ManifestDataset(Dataset):
         img_size: int,
         hu_preset: str,
         normalization: str | None,
+        student_variant: str = "joint3",
     ):
         self.items = manifest["items"]
         self.mlarray_root = mlarray_root
@@ -68,6 +70,7 @@ class ManifestDataset(Dataset):
         self.img_size = img_size
         self.hu_preset = hu_preset
         self.normalization = normalization
+        self.student_variant = student_variant
         self.teacher_ds = None
         if mode == "teacher":
             self.teacher_ds = MLArrayCTRateReportDataset(
@@ -117,12 +120,7 @@ class ManifestDataset(Dataset):
                     text = _extract_text(_read_source_data(mla), "findings_impression")
             finally:
                 mla.close()
-            volume = resample_to_target_spacing(volume, spacing, [2.0, 2.0, 2.0])
-            volume = center_crop_or_pad(volume, (160, 160, 160), pad_value=-1000.0)
-            volume = normalize_image_intensity(
-                volume, clip_range=(-1000.0, 200.0), norm_range=(-1.0, 1.0)
-            )
-            x = torch.from_numpy(np.asarray(volume, dtype=np.float32)).unsqueeze(0)
+            x = preprocess_ct_volume(volume, variant=self.student_variant, spacing_zyx=spacing)
         return x, text, item["patient_id"], item["volume_id"]
 
 
@@ -145,10 +143,13 @@ def load_student(
     text_config: Path,
     device: torch.device,
     head_index: int = -1,
+    input_channels: int = 1,
+    input_shape: tuple[int, int, int] = (160, 160, 160),
 ):
     cfg = yaml.safe_load(text_config.read_text())
     kwargs = dict(
-        input_shape=(160, 160, 160),
+        input_shape=input_shape,
+        input_channels=input_channels,
         proj_dim=cfg["model"].get("proj_dim", 512),
         objective=cfg["model"].get("objective", "siglip"),
         text_model_name=cfg["model"].get("text_model_name", "cxr_bert"),
@@ -243,8 +244,20 @@ def retrieval_with_duplicate_reports(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--model", choices=("teacher", "student"), required=True)
-    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--model", choices=("teacher", "student"), default=None)
+    parser.add_argument("--checkpoint", type=Path, default=None)
+    parser.add_argument(
+        "--hf-model",
+        choices=tuple(PRETRAINED_MODELS),
+        default=None,
+        help="download a released Any2Primus checkpoint from Hugging Face Hub instead of passing local paths",
+    )
+    parser.add_argument("--hf-repo", default=DEFAULT_REPO_ID, help="Hugging Face repo ID for --hf-model")
+    parser.add_argument(
+        "--hf-head",
+        default=None,
+        help="head selector for multi-head --hf-model (e.g. dinov2, dinov3, pe336 or 0..2)",
+    )
     parser.add_argument("--config", type=Path)
     parser.add_argument("--text-checkpoint", type=Path)
     parser.add_argument("--text-config", type=Path)
@@ -260,6 +273,28 @@ def main() -> None:
     signal.signal(signal.SIGUSR1, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
+    student_variant = "joint3"
+    input_channels = 1
+    input_shape = (160, 160, 160)
+    if args.hf_model:
+        if args.model == "teacher":
+            parser.error("--hf-model only supports --model student")
+        args.model = "student"
+        head_sel = args.hf_head if args.hf_head is not None else (args.head_index if args.head_index >= 0 else None)
+        assets = download_pretrained(
+            args.hf_model, head=head_sel, with_text=True, repo_id=args.hf_repo
+        )
+        args.checkpoint = assets["checkpoint"]
+        args.text_checkpoint = assets["text_checkpoint"]
+        args.text_config = assets["text_config"]
+        args.head_index = assets["head_index"]
+        student_variant = assets["name"]
+        input_channels = assets["input_channels"]
+        input_shape = assets["input_shape"]
+    else:
+        if not args.model or not args.checkpoint:
+            parser.error("--model and --checkpoint are required unless --hf-model is given")
+
     manifest = json.loads(args.manifest.read_text())
     if args.max_samples:
         manifest["items"] = manifest["items"][: args.max_samples]
@@ -274,7 +309,13 @@ def main() -> None:
         if not args.text_checkpoint or not args.text_config:
             parser.error("--text-checkpoint and --text-config are required for student")
         model, cfg = load_student(
-            args.checkpoint, args.text_checkpoint, args.text_config, device, args.head_index
+            args.checkpoint,
+            args.text_checkpoint,
+            args.text_config,
+            device,
+            args.head_index,
+            input_channels=input_channels,
+            input_shape=input_shape,
         )
         ds_cfg = cfg["dataset"]
         mode = "student"
@@ -292,6 +333,7 @@ def main() -> None:
         ds_cfg.get("img_size", 224),
         ds_cfg.get("hu_preset", "multi"),
         normalization,
+        student_variant=student_variant,
     )
     embeddings_out = args.embeddings_out or args.out.with_suffix(".npz")
     embeddings_out.parent.mkdir(parents=True, exist_ok=True)

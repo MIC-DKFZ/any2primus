@@ -16,6 +16,7 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
 from any2primus.data.mlarray_ct_rate import CT_RATE_LABELS
+from any2primus.hub import DEFAULT_REPO_ID, PRETRAINED_MODELS, download_pretrained
 from any2primus.model import PrimusGlobalCLIP
 from any2primus.utils import compute_auroc
 
@@ -125,7 +126,10 @@ class CachedValidation(Dataset):
     def __getitem__(self, index):
         row = int(self.rows[index])
         volume = np.load(self.root / self.split / f"vol_{row:06d}.npy").astype(np.float32)
-        return torch.from_numpy(volume.copy()).unsqueeze(0), torch.from_numpy(self.labels[row].copy())
+        tensor = torch.from_numpy(volume.copy())
+        if tensor.ndim == 3:
+            tensor = tensor.unsqueeze(0)
+        return tensor, torch.from_numpy(self.labels[row].copy())
 
 
 def model_kwargs(config_path: str | Path) -> dict:
@@ -146,14 +150,16 @@ def model_kwargs(config_path: str | Path) -> dict:
 
 
 def make_model(checkpoint: str | Path, text_checkpoint: str | Path, text_config: str | Path,
-               head_index: int, device: torch.device) -> nn.Module:
+               head_index: int, device: torch.device,
+               input_channels: int = 1, input_shape: tuple[int, int, int] = (160, 160, 160)) -> nn.Module:
     kwargs = model_kwargs(text_config)
+    kwargs["input_channels"] = input_channels
     if head_index < 0:
         model, metadata = PrimusGlobalCLIP.from_distilled_checkpoint(
-            checkpoint, input_shape=(160, 160, 160), **kwargs
+            checkpoint, input_shape=input_shape, **kwargs
         )
     else:
-        model = PrimusGlobalCLIP(input_shape=(160, 160, 160), **kwargs)
+        model = PrimusGlobalCLIP(input_shape=input_shape, **kwargs)
         payload = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
         state = payload["model"]
         shared = {key[len("student."):]: value for key, value in state.items()
@@ -182,14 +188,22 @@ def make_model(checkpoint: str | Path, text_checkpoint: str | Path, text_config:
 @torch.no_grad()
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", required=True)
-    ap.add_argument("--text-checkpoint", required=True)
-    ap.add_argument("--text-config", required=True)
+    ap.add_argument("--checkpoint", default=None)
+    ap.add_argument("--text-checkpoint", default=None)
+    ap.add_argument("--text-config", default=None)
+    ap.add_argument(
+        "--hf-model",
+        choices=tuple(PRETRAINED_MODELS),
+        default=None,
+        help="download a released Any2Primus checkpoint from Hugging Face Hub",
+    )
+    ap.add_argument("--hf-repo", default=DEFAULT_REPO_ID)
+    ap.add_argument("--hf-head", default=None, help="head selector for --hf-model joint3 (dinov2/dinov3/pe336 or 0..2)")
     ap.add_argument("--volume-cache", required=True)
     ap.add_argument("--labels-cache", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--head-index", type=int, default=-1,
-                    help="-1 for an individual checkpoint; 0..3 for a four-head checkpoint")
+                    help="-1 for an individual checkpoint; 0..3 for a multi-head checkpoint")
     ap.add_argument("--prompt-template", choices=("terse", "radiology", "condition_not_condition", "ensemble"),
                     default="condition_not_condition")
     ap.add_argument("--bootstrap-replicates", type=int, default=1000)
@@ -201,6 +215,20 @@ def main() -> None:
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
 
+    input_channels = 1
+    input_shape = (160, 160, 160)
+    if args.hf_model:
+        head_sel = args.hf_head if args.hf_head is not None else (args.head_index if args.head_index >= 0 else None)
+        assets = download_pretrained(args.hf_model, head=head_sel, with_text=True, repo_id=args.hf_repo)
+        args.checkpoint = assets["checkpoint"]
+        args.text_checkpoint = assets["text_checkpoint"]
+        args.text_config = assets["text_config"]
+        args.head_index = assets["head_index"]
+        input_channels = assets["input_channels"]
+        input_shape = assets["input_shape"]
+    elif not (args.checkpoint and args.text_checkpoint and args.text_config):
+        ap.error("--checkpoint, --text-checkpoint, and --text-config are required unless --hf-model is given")
+
     device = torch.device(args.device)
     label_names = (json.loads(args.label_names_json.read_text())
                    if args.label_names_json else None)
@@ -208,7 +236,15 @@ def main() -> None:
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False,
                         num_workers=args.num_workers, pin_memory=device.type == "cuda",
                         persistent_workers=args.num_workers > 0)
-    model = make_model(args.checkpoint, args.text_checkpoint, args.text_config, args.head_index, device)
+    model = make_model(
+        args.checkpoint,
+        args.text_checkpoint,
+        args.text_config,
+        args.head_index,
+        device,
+        input_channels=input_channels,
+        input_shape=input_shape,
+    )
     prompts = ctrate_prompts(args.prompt_template)
     if label_names is not None:
         for name in label_names:

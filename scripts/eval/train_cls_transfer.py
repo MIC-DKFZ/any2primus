@@ -31,6 +31,7 @@ from tqdm import tqdm
 
 from any2primus.data.mlarray_ct_rate import CT_RATE_LABELS
 from any2primus.distill import build_student
+from any2primus.hub import DEFAULT_REPO_ID, PRETRAINED_MODELS, download_pretrained
 from any2primus.model.lora import LoRALinear
 from any2primus.utils import compute_auroc, format_auroc_table
 
@@ -95,7 +96,9 @@ class VolumeDataset(Dataset):
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
         row = int(self.rows[index])
         image = np.load(self.root / self.split / f"vol_{row:06d}.npy").astype(np.float32)
-        image = torch.from_numpy(image.copy()).unsqueeze(0)
+        image = torch.from_numpy(image.copy())
+        if image.ndim == 3:
+            image = image.unsqueeze(0)
         label = torch.from_numpy(self.labels[row].copy())
         if self.augment:
             # Do not mirror the D / cranio-caudal axis: it changes anatomy in
@@ -130,9 +133,10 @@ def load_student(checkpoint: str | Path, input_shape: tuple[int, int, int],
                  num_classes: int = len(CT_RATE_LABELS),
                  warm_start_head: str | Path | None = None,
                  feature_layers: tuple[int, ...] | None = None,
-                 head_hidden_dim: int | None = None, head_dropout: float = 0.1) -> nn.Module:
-    model = build_student("primus_v3s", num_classes=num_classes, input_shape=input_shape,
-                          grad_checkpointing=True)
+                 head_hidden_dim: int | None = None, head_dropout: float = 0.1,
+                 input_channels: int = 1) -> nn.Module:
+    model = build_student("primus_v3s", num_classes=num_classes, input_channels=input_channels,
+                          input_shape=input_shape, grad_checkpointing=True)
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
     state = payload.get("model", payload)
     if any(key.startswith("student.") for key in state):
@@ -214,7 +218,15 @@ def save_state(path: Path, model: nn.Module, optimizer, scheduler, epoch: int, s
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", required=True)
+    ap.add_argument("--checkpoint", default=None)
+    ap.add_argument(
+        "--hf-model",
+        choices=tuple(PRETRAINED_MODELS),
+        default=None,
+        help="download a released Any2Primus vision checkpoint from Hugging Face Hub",
+    )
+    ap.add_argument("--hf-repo", default=DEFAULT_REPO_ID)
+    ap.add_argument("--input-channels", type=int, default=None)
     ap.add_argument("--warm-start-head", default=None,
                     help="optional downstream checkpoint whose classification head initializes this run")
     ap.add_argument("--cache-dir", required=True)
@@ -236,7 +248,7 @@ def main() -> None:
     ap.add_argument("--warmup-epochs", type=int, default=1)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--resume", default="auto")
-    ap.add_argument("--input-shape", type=parse_shape, default=(160, 160, 160))
+    ap.add_argument("--input-shape", type=parse_shape, default=None)
     ap.add_argument("--feature-layers", type=parse_layers, default=None,
                     help="one-indexed EVA layers to pool and concatenate (for example 8,9)")
     ap.add_argument("--head-hidden-dim", type=int, default=None,
@@ -245,6 +257,20 @@ def main() -> None:
     ap.add_argument("--augment-noise-std", type=float, default=0.01)
     ap.add_argument("--augment-intensity-scale", type=float, default=0.05)
     args = ap.parse_args()
+    if args.hf_model:
+        assets = download_pretrained(args.hf_model, with_text=False, repo_id=args.hf_repo)
+        args.checkpoint = str(assets["checkpoint"])
+        if args.input_channels is None:
+            args.input_channels = assets["input_channels"]
+        if args.input_shape is None:
+            args.input_shape = assets["input_shape"]
+    else:
+        if not args.checkpoint:
+            ap.error("--checkpoint is required unless --hf-model is given")
+        if args.input_channels is None:
+            args.input_channels = 1
+        if args.input_shape is None:
+            args.input_shape = (160, 160, 160)
     label_names = (json.loads(args.label_names_json.read_text())
                    if args.label_names_json else list(CT_RATE_LABELS))
 
@@ -273,7 +299,8 @@ def main() -> None:
                    if test_ds is not None else None)
 
     model = load_student(args.checkpoint, args.input_shape, len(label_names), args.warm_start_head,
-                         args.feature_layers, args.head_hidden_dim, args.head_dropout).to(device)
+                         args.feature_layers, args.head_hidden_dim, args.head_dropout,
+                         input_channels=args.input_channels).to(device)
     if args.mode == "linear":
         model.requires_grad_(False)
         model.head.requires_grad_(True)

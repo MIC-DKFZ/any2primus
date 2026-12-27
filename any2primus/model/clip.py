@@ -193,6 +193,7 @@ class PrimusGlobalCLIP(nn.Module):
     def __init__(
         self,
         input_shape: tuple[int, int, int] = (160, 160, 160),
+        input_channels: int = 1,
         proj_dim: int = 512,
         objective: str = "siglip",
         text_model_name: str = "cxr_bert",
@@ -215,7 +216,10 @@ class PrimusGlobalCLIP(nn.Module):
         self.objective = objective
         self.proj_dim = proj_dim
         self.image_encoder = build_student(
-            "primus_v3s", input_shape=input_shape, grad_checkpointing=grad_checkpointing
+            "primus_v3s",
+            input_channels=input_channels,
+            input_shape=input_shape,
+            grad_checkpointing=grad_checkpointing,
         )
         self.vision_lora_module_names: tuple[str, ...] = ()
         if vision_lora_rank > 0:

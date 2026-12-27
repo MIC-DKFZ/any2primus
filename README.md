@@ -49,6 +49,71 @@ Any2Primus learns 3D chest-CT vision–language representations using only ordin
 
 ---
 
+## Pretrained Checkpoints (Hugging Face)
+
+Public inference checkpoints and paired `CXR-BERT` text towers are hosted on Hugging Face at **[`dzimmerdkfz/any2primus`](https://huggingface.co/dzimmerdkfz/any2primus)**:
+
+| Variant | Input Tensor | Preprocessing | Training Data | CT-RATE 1,493 Retrieval (I2T / T2I / Mean R@1) | CT-RATE Zero-Shot AUROC (`n=1,516`) | CT-RATE Official 3,039 Cls AUROC (Lin / LoRA / Full) | CT-RATE 117-Class Seg Dice (Lin / LoRA / Full) |
+|---|---|---|---|---:|---:|---:|---:|
+| **`joint3`** (norm-fixed `p2_09`, 3 heads) | `(B, 1, 160, 160, 160)` | 2-mm isotropic resample, clip `[-1000, 200]` HU → `[-1, 1]` | CT-RATE | `24.51 / 24.93 / 24.72` (DINOv2)\* · `22.84 / 25.34 / 24.09` (PE)\* · `22.04 / 22.25 / 22.14` (DINOv3)\* | `0.7410` (DINOv2) · `0.7574` (DINOv3) · **`0.7649`** (PE-336) | **`0.8586`** / **`0.8589`** / `0.8667` | **`0.2914`** / `0.6488` / `0.7308` |
+| **`base_192`** (Joint4 192³, 3-window) | `(B, 3, 192, 192, 192)` | 192 axial slices, `192×192`, 3 HU windows, ImageNet norm | CT-RATE + Merlin + CancerVerse + nnU-Net | **`30.61 / 29.62 / 30.12`** `[28.05, 32.25]` | `0.7141` (`192³`) | `0.8391` / `0.8521` / **`0.8683`** | `0.2471` / **`0.6797`** / **`0.7488`** |
+| **`base_160`** (Joint4 160³, 3-window) | `(B, 3, 160, 160, 160)` | 160 axial slices, `160×160`, 3 HU windows, ImageNet norm | CT-RATE + Merlin + CancerVerse + nnU-Net | *not yet evaluated* (`42.17%` on `sel300` CT-RATE; `48.54%` 4-dataset macro) | *not yet evaluated* | *not yet evaluated* | *not yet evaluated* |
+
+\* Paper Table 1 1,493-candidate numbers were measured on the pre-normfix `joint3` checkpoint; the released `joint3` weights use the norm-fixed PE-336 targets (`+0.56 pp` mean R@1 on internal `n=1,516` validation: `23.32%` DINOv2, `21.44%` DINOv3, `23.81%` PE-336; all zero-shot, 3,039 classification, and 117-class segmentation numbers above are measured directly on the released norm-fixed weights).
+
+### Quick Start in Python
+
+```python
+import numpy as np
+import torch
+from any2primus import load_pretrained, preprocess_ct_volume
+
+# Load a vision-language model (downloads automatically from dzimmerdkfz/any2primus)
+# Variants: "base_192", "base_160", or "joint3" (with head="dinov2" | "dinov3" | "pe336")
+model = load_pretrained("base_192", device="cuda")
+
+# Preprocess a raw Hounsfield-unit (D, H, W) CT volume (pass spacing_zyx for "joint3")
+vol_hu = np.zeros((256, 512, 512), dtype=np.float32)  # replace with your CT in HU
+x = preprocess_ct_volume(vol_hu, variant="base_192").unsqueeze(0).to("cuda")
+
+with torch.inference_mode():
+    img_emb = model.encode_image(x)  # (1, 512), L2-normalized
+    tok = model.text_tower.tokenize(["Mild cardiomegaly without pleural effusion."])
+    txt_emb = model.encode_text(tok["input_ids"].to("cuda"), tok["attention_mask"].to("cuda"))
+    similarity = (img_emb @ txt_emb.T).item()
+
+# Vision-only encoder for downstream classification/segmentation (skips downloading the text tower)
+encoder = load_pretrained("joint3", with_text=False, device="cuda")
+```
+
+### Running Evaluation & Transfer Scripts Directly from Hugging Face
+
+The evaluation and transfer CLIs accept `--hf-model {base_192,base_160,joint3}` (and `--hf-head {dinov2,dinov3,pe336}` for `joint3`) in place of local checkpoint paths:
+
+```bash
+# CT-RATE 1,493 retrieval with released base_192 or joint3
+python scripts/eval/eval_retrieval.py \
+    --manifest data/manifests/colipri_no_chest_smallest_columns_dedup_findings_en.json \
+    --hf-model base_192 \
+    --mlarray-root data/ct_rate_mlarray \
+    --out results/table1/hf_base_192.json
+
+python scripts/eval/eval_retrieval.py \
+    --manifest data/manifests/colipri_no_chest_smallest_columns_dedup_findings_en.json \
+    --hf-model joint3 --hf-head dinov2 \
+    --mlarray-root data/ct_rate_mlarray \
+    --out results/table1/hf_joint3_dinov2.json
+
+# Zero-shot classification, supervised transfer, or segmentation transfer
+python scripts/eval/eval_zeroshot_cls.py \
+    --hf-model joint3 --hf-head pe336 \
+    --volume-cache data/ctrate_official_val_2mm160 \
+    --labels-cache data/ctrate_official_val_2mm160 \
+    --out results/table5/hf_joint3_pe336_zs.json
+```
+
+---
+
 ## Installation
 
 Python 3.11+ and a CUDA-capable GPU are required for training and evaluation.
@@ -86,6 +151,7 @@ any2primus_paper/
 │   ├── data/                 # CT-RATE loaders, patient-grouped splits, HU windowing, 2-mm resampling
 │   ├── model/                # 2D ViT+LoRA backbones, query attention pooling, CXR-BERT, SigLIP, I3D control
 │   ├── distill/              # PrimusV3-S 3D student (73.5M parameters)
+│   ├── hub.py                # Hugging Face Hub loader (dzimmerdkfz/any2primus) & volume preprocessing
 │   └── utils/                # DDP contrastive loss, dense token pooling, retrieval/AUROC/Dice metrics
 ├── configs/
 │   ├── stage1/               # Stage 1 teacher configs (DINOv2, DINOv3, PE-336, SigLIP2: 70ep + 20ep cont.)

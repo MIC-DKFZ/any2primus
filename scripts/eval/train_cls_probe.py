@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Frozen classification linear probes for distilled PrimusV3S checkpoints."""
+
 from __future__ import annotations
 
 import argparse
@@ -19,9 +20,9 @@ from tqdm import tqdm
 
 from any2primus.data.mlarray_ct_rate import CT_RATE_LABELS, MLArrayCTRateDataset
 from any2primus.distill import build_student
+from any2primus.hub import DEFAULT_REPO_ID, PRETRAINED_MODELS, download_pretrained
 from any2primus.model import PrimusGlobalCLIP
 from any2primus.utils import compute_auroc, format_auroc_table
-
 
 
 def parse_shape(value: str) -> tuple[int, int, int]:
@@ -48,7 +49,10 @@ class CacheDataset(Dataset):
     def __getitem__(self, row):
         i = self.index[row]
         x = np.load(self.root / self.split / f"vol_{i:06d}.npy").astype(np.float32)
-        return torch.from_numpy(x).unsqueeze(0), torch.from_numpy(self.labels[i])
+        tensor = torch.from_numpy(x)
+        if tensor.ndim == 3:
+            tensor = tensor.unsqueeze(0)
+        return tensor, torch.from_numpy(self.labels[i])
 
 
 def _student_volume(x: torch.Tensor, size: int) -> torch.Tensor:
@@ -159,7 +163,15 @@ def evaluate(head, loader, device):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", required=True)
+    ap.add_argument("--checkpoint", default=None)
+    ap.add_argument(
+        "--hf-model",
+        choices=tuple(PRETRAINED_MODELS),
+        default=None,
+        help="download a released Any2Primus vision checkpoint from Hugging Face Hub",
+    )
+    ap.add_argument("--hf-repo", default=DEFAULT_REPO_ID)
+    ap.add_argument("--input-channels", type=int, default=None)
     ap.add_argument("--model-family", choices=("distilled", "global_clip"), default="distilled")
     ap.add_argument("--model-config", type=Path)
     source = ap.add_mutually_exclusive_group(required=True)
@@ -175,8 +187,24 @@ def main():
     ap.add_argument("--warmup-epochs", type=int, default=2)
     ap.add_argument("--max-extract-samples", type=int)
     ap.add_argument("--max-valid-samples", type=int)
-    ap.add_argument("--input-shape", type=parse_shape, default=(96, 160, 160))
+    ap.add_argument("--input-shape", type=parse_shape, default=None)
     args = ap.parse_args()
+
+    if args.hf_model:
+        assets = download_pretrained(args.hf_model, with_text=False, repo_id=args.hf_repo)
+        args.checkpoint = str(assets["checkpoint"])
+        args.model_family = "distilled"
+        if args.input_channels is None:
+            args.input_channels = assets["input_channels"]
+        if args.input_shape is None:
+            args.input_shape = assets["input_shape"]
+    else:
+        if not args.checkpoint:
+            ap.error("--checkpoint is required unless --hf-model is given")
+        if args.input_channels is None:
+            args.input_channels = 1
+        if args.input_shape is None:
+            args.input_shape = (96, 160, 160)
 
     device = torch.device("cuda")
     torch.backends.cudnn.enabled = False
@@ -207,9 +235,22 @@ def main():
         model.load_state_dict(ck["model"], strict=True)
         model = model.image_encoder
     else:
-        model = build_student("primus_v3s", input_shape=args.input_shape).to(device)
+        model = build_student(
+            "primus_v3s", input_channels=args.input_channels, input_shape=args.input_shape
+        ).to(device)
         ck = torch.load(args.checkpoint, map_location=device, weights_only=False)
-        model.load_state_dict(ck["model"], strict=True)
+        state = ck.get("model", ck)
+        if any(key.startswith("student.") for key in state):
+            state = {
+                key[len("student.") :]: value
+                for key, value in state.items()
+                if key.startswith("student.")
+            }
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        if set(missing) - {"head.weight", "head.bias"} or unexpected:
+            raise RuntimeError(
+                f"Incompatible student checkpoint: missing={missing}, unexpected={unexpected}"
+            )
     model.eval()
     torch.cuda.reset_peak_memory_stats(device)
     for parameter in model.parameters():
